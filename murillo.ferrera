@@ -1,0 +1,450 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { Printer, FileText, Upload, BrainCircuit, Loader2, AlertTriangle, FileDown, Paperclip, X, Sparkles, Search, ShieldCheck, Mic, MicOff, CopyPlus, Scale, Gavel, Database, Wrench, Plus, Trash2, Save, ArrowLeft, UserPlus, Trash } from 'lucide-react';
+import { v4 as uuidv4 } from 'uuid';
+
+const mockDatabase = {
+    '0801-1990-12345': { nombre: 'Juan Carlos Pérez García', antecedentes: [{ delito: 'Robo con intimidación', fecha: '2018-05-15', estado: 'Condenado' }, { delito: 'Portación ilegal de arma de fuego comercial', fecha: '2022-01-20', estado: 'En proceso' }] },
+    '0502-1985-54321': { nombre: 'María Elena Rodríguez Soto', antecedentes: [] },
+    '0301-2000-00789': { nombre: 'Luis Alejandro Martínez', antecedentes: [{ delito: 'Tráfico de drogas', fecha: '2021-11-02', estado: 'Condenado' }] }
+};
+
+const defaultFormats = [
+    { id: 'declaracion-imputado', title: 'Acta de Declaración de Imputado', content: '...' },
+    { id: 'default-inicial', title: 'Acta de Audiencia Inicial', content: '...' },
+    { id: 'audiencia-preliminar', title: 'Acta de Audiencia Preliminar', content: '...' },
+    {
+        id: 'reprogramacion',
+        title: 'Acta de Reprogramación de Audiencia',
+        content: `
+{{tipo_documento}}
+La infrascrita Secretario(a) Adjunto(a) del Juzgado de Letras Penal de San Pedro Sula, departamento de Cortés, HACE CONSTAR: Que se reprograma la audiencia {{tipo_audiencia_reprogramada}} en virtud que {{motivo_reprogramacion}}. - firmando para constancia el/la secretario(a) adjunto(a) que da fe San Pedro Sula, {{fecha_actual_larga}}.
+
+ABOG. {{nombre_secretario}}
+SECRETARIO(A) ADJUNTO(A)
+
+JUZGADO DE LETRAS PENAL DE LA SECCIÓN JUDICIAL DE SAN PEDRO SULA, CORTÉS, A LOS {{dia_letras}} DIAS DEL MES DE {{mes_letras}} DEL AÑO {{ano_letras}}. –
+
+Vista la constancia que antecede rendida por la secretaria del Despacho, al efecto este Juzgado Resuelve: Reprogramar de oficio la audiencia {{tipo_audiencia_reprogramada}}, en la causa instruida contra {{nombre_imputado}}, a quien se le supone responsable del delito de {{delito}}, en perjuicio de {{perjudicado}}, para el día {{nueva_fecha_letras_numeros}} a las {{nueva_hora_letras_numeros}}, a la cual deberán comparecer las partes intervinientes en el proceso ordenándosele al receptor del despacho que proceda a notificar en legal y debida forma para que comparezcan el día y hora señalado.- Artículo {{articulo_cpp}} del Código Procesal Penal. – NOTIFÍQUESE.
+
+ABOG. {{nombre_juez}} - JUEZ(A)
+JUZGADO DE LETRAS PENAL
+
+ABOG. {{nombre_secretario}}
+SECRETARIO(A) ADJUNTO(A)
+`
+    },
+    { id: 'nombramiento-adhoc', title: 'Acta Audiencia Ad-Hoc', content: '...' },
+    { id: 'apertura-juicio', title: 'Apertura de Audiencias', content: '...' }
+];
+
+const callGeminiAPI = async (prompt) => {
+    console.log("Calling Gemini API with prompt:", prompt);
+    await new Promise(resolve => setTimeout(resolve, 1500)); 
+    if (prompt.includes("PLANTILLA Y DATOS")) {
+        let content = prompt.substring(prompt.indexOf("PLANTILLA Y DATOS:") + "PLANTILLA Y DATOS:".length);
+        content = content.replace(/.*: \[\]/g, '');
+        content = content.replace(/{{.*?}}/g, (match) => {
+            const key = match.replace(/[{}]/g, '');
+            return `[${key.toUpperCase()}]`;
+        });
+        return content;
+    } 
+    return "Respuesta simulada de la API de Gemini.";
+};
+
+const numeroALetras = (num) => {
+    const unidades = ['', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve'];
+    const decenas = ['', 'diez', 'veinte', 'treinta', 'cuarenta', 'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa'];
+    const centenas = ['', 'ciento', 'doscientos', 'trescientos', 'cuatrocientos', 'quinientos', 'seiscientos', 'setecientos', 'ochocientos', 'novecientos'];
+
+    if (num === 0) return 'cero';
+
+    function getDecenas(n) {
+        if (n < 10) return unidades[n];
+        if (n === 10) return 'diez';
+        if (n < 20) return {11: 'once', 12: 'doce', 13: 'trece', 14: 'catorce', 15: 'quince'}[n] || 'dieci' + unidades[n-10];
+        if (n < 30) return 'veinti' + unidades[n-20];
+        const decena = decenas[Math.floor(n/10)];
+        const unidad = n % 10;
+        return decena + (unidad > 0 ? ' y ' + unidades[unidad] : '');
+    }
+
+    function getCentenas(n) {
+        if (n > 99) {
+            if (n === 100) return 'cien';
+            const centena = centenas[Math.floor(n/100)];
+            const resto = n % 100;
+            return centena + (resto > 0 ? ' ' + getDecenas(resto) : '');
+        }
+        return getDecenas(n);
+    }
+
+    function getMiles(n) {
+        if (n < 1000) return getCentenas(n);
+        const mil = Math.floor(n/1000);
+        const resto = n % 1000;
+        const milTexto = mil === 1 ? 'mil' : getCentenas(mil) + ' mil';
+        return milTexto + (resto > 0 ? ' ' + getCentenas(resto) : '');
+    }
+
+    return getMiles(num);
+};
+
+const ReprogrammingForm = ({ format, goBack, onGenerate }) => {
+    const [formData, setFormData] = useState({
+        expediente_nro: '', nombre_imputado: '', delito: '', perjudicado: '',
+        tipo_audiencia_reprogramada: 'Inicial', motivo_reprogramacion: 'este despacho se encontraba en otra audiencia',
+        nueva_fecha: '', nueva_hora: '', nombre_juez: '', nombre_secretario: '',
+        articulo_cpp: '294', tipo_documento: 'CONSTANCIA'
+    });
+    const [isLoading, setIsLoading] = useState(false);
+    const [jueces, setJueces] = useState([]);
+    const [secretarios, setSecretarios] = useState([]);
+    const [newJuez, setNewJuez] = useState('');
+    const [newSecretario, setNewSecretario] = useState('');
+
+    useEffect(() => {
+        setJueces(JSON.parse(localStorage.getItem('jueces')) || ['JACOBO ULICES MURILLO']);
+        setSecretarios(JSON.parse(localStorage.getItem('secretarios')) || ['IVAN RENDON']);
+    }, []);
+
+    const saveNames = (type, names) => {
+        localStorage.setItem(type, JSON.stringify(names));
+    };
+
+    const addName = (type) => {
+        if (type === 'jueces' && newJuez) {
+            const updated = [...jueces, newJuez];
+            setJueces(updated);
+            saveNames('jueces', updated);
+            setNewJuez('');
+        } else if (type === 'secretarios' && newSecretario) {
+            const updated = [...secretarios, newSecretario];
+            setSecretarios(updated);
+            saveNames('secretarios', updated);
+            setNewSecretario('');
+        }
+    };
+    
+    const deleteName = (type, nameToDelete) => {
+         if (type === 'jueces') {
+            const updated = jueces.filter(name => name !== nameToDelete);
+            setJueces(updated);
+            saveNames('jueces', updated);
+        } else if (type === 'secretarios') {
+            const updated = secretarios.filter(name => name !== nameToDelete);
+            setSecretarios(updated);
+            saveNames('secretarios', updated);
+        }
+    }
+
+    const handleChange = (e) => {
+        setFormData({ ...formData, [e.target.name]: e.target.value });
+    };
+
+    const handleGenerateClick = async () => {
+        setIsLoading(true);
+        const date = new Date();
+        const nuevaDate = new Date(`${formData.nueva_fecha}T${formData.nueva_hora || '00:00:00'}`);
+        
+        const replacements = {
+            ...formData,
+            fecha_actual_larga: date.toLocaleDateString('es-HN', { day: 'numeric', month: 'long', year: 'numeric' }),
+            dia_letras: numeroALetras(date.getDate()).toUpperCase(),
+            mes_letras: date.toLocaleDateString('es-HN', { month: 'long' }).toUpperCase(),
+            ano_letras: numeroALetras(date.getFullYear()).toUpperCase(),
+            nueva_fecha_letras_numeros: ` ${nuevaDate.toLocaleDateString('es-HN', { weekday: 'long' }).toUpperCase()} ${numeroALetras(nuevaDate.getDate()).toUpperCase()} (${nuevaDate.getDate()}) DE ${nuevaDate.toLocaleDateString('es-HN', { month: 'long' }).toUpperCase()} DEL AÑO ${numeroALetras(nuevaDate.getFullYear()).toUpperCase()} (${nuevaDate.getFullYear()})`,
+            nueva_hora_letras_numeros: `A LAS ${nuevaDate.toLocaleTimeString('es-HN', { hour: 'numeric', minute: '2-digit', hour12: true }).toUpperCase()}`,
+        };
+        await onGenerate(replacements);
+        setIsLoading(false);
+    };
+
+    return (
+         <div className="bg-[#2c2c2c] p-6 rounded-lg shadow-2xl border border-gray-700 space-y-6">
+            <div className="bg-[#1e1e1e] p-3 rounded-md border border-gray-600 flex justify-between items-center">
+                <div>
+                    <h2 className="text-lg font-bold text-amber-400">Audiencia Seleccionada:</h2>
+                    <p className="text-white">{format.title}</p>
+                </div>
+                <button onClick={goBack} className="flex items-center gap-2 px-4 py-2 bg-gray-700 hover:bg-gray-600 rounded-md text-sm"><ArrowLeft/>Cambiar</button>
+            </div>
+            
+            <div className="space-y-4">
+                <select name="tipo_documento" value={formData.tipo_documento} onChange={handleChange} className="w-full bg-[#1a1a1a] p-2 rounded border border-gray-600">
+                    <option value="CONSTANCIA">CONSTANCIA</option>
+                    <option value="OFICIO">OFICIO</option>
+                </select>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                     <input name="expediente_nro" value={formData.expediente_nro} onChange={handleChange} placeholder="N° de Expediente (Ej: 308-2024 MGA J12)" className="bg-[#1a1a1a] p-2 rounded border border-gray-600" />
+                     <input name="nombre_imputado" value={formData.nombre_imputado} onChange={handleChange} placeholder="Nombre del Imputado" className="bg-[#1a1a1a] p-2 rounded border border-gray-600" />
+                     <input name="delito" value={formData.delito} onChange={handleChange} placeholder="Delito" className="bg-[#1a1a1a] p-2 rounded border border-gray-600" />
+                     <input name="perjudicado" value={formData.perjudicado} onChange={handleChange} placeholder="Perjudicado" className="bg-[#1a1a1a] p-2 rounded border border-gray-600" />
+                     <input name="tipo_audiencia_reprogramada" value={formData.tipo_audiencia_reprogramada} onChange={handleChange} placeholder="Tipo de Audiencia a Reprogramar" className="bg-[#1a1a1a] p-2 rounded border border-gray-600" />
+                     <textarea name="motivo_reprogramacion" value={formData.motivo_reprogramacion} onChange={handleChange} placeholder="Motivo de Reprogramación" className="md:col-span-2 bg-[#1a1a1a] p-2 rounded border border-gray-600"></textarea>
+                     <input name="nueva_fecha" type="date" value={formData.nueva_fecha} onChange={handleChange} className="bg-[#1a1a1a] p-2 rounded border border-gray-600" />
+                     <input name="nueva_hora" type="time" value={formData.nueva_hora} onChange={handleChange} className="bg-[#1a1a1a] p-2 rounded border border-gray-600" />
+                     <input name="articulo_cpp" value={formData.articulo_cpp} onChange={handleChange} placeholder="Artículo CPP" className="bg-[#1a1a1a] p-2 rounded border border-gray-600" />
+                </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-gray-700">
+                <div className="space-y-2">
+                    <label className="text-sm font-medium">Juez(a)</label>
+                    <select name="nombre_juez" value={formData.nombre_juez} onChange={handleChange} className="w-full bg-[#1a1a1a] p-2 rounded border border-gray-600 mb-2">
+                        <option value="">Seleccione o escriba un Juez</option>
+                        {jueces.map(j => <option key={j} value={j}>{j}</option>)}
+                    </select>
+                    <div className="flex gap-2">
+                        <input value={newJuez} onChange={(e) => setNewJuez(e.target.value)} placeholder="Añadir nuevo Juez" className="flex-grow bg-[#1a1a1a] p-2 rounded border border-gray-600" />
+                        <button onClick={() => addName('jueces')} className="p-2 bg-blue-600 rounded"><UserPlus size={16}/></button>
+                    </div>
+                </div>
+                <div className="space-y-2">
+                    <label className="text-sm font-medium">Secretario(a)</label>
+                    <select name="nombre_secretario" value={formData.nombre_secretario} onChange={handleChange} className="w-full bg-[#1a1a1a] p-2 rounded border border-gray-600 mb-2">
+                        <option value="">Seleccione o escriba un Secretario</option>
+                        {secretarios.map(s => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                     <div className="flex gap-2">
+                        <input value={newSecretario} onChange={(e) => setNewSecretario(e.target.value)} placeholder="Añadir nuevo Secretario" className="flex-grow bg-[#1a1a1a] p-2 rounded border border-gray-600" />
+                        <button onClick={() => addName('secretarios')} className="p-2 bg-blue-600 rounded"><UserPlus size={16}/></button>
+                    </div>
+                </div>
+            </div>
+
+            <div className="pt-4 border-t border-gray-700">
+                <button onClick={handleGenerateClick} disabled={isLoading} className="w-full flex justify-center items-center gap-2 px-4 py-2 bg-amber-600 text-white rounded hover:bg-amber-700 disabled:bg-gray-500">
+                    {isLoading ? <Loader2 className="animate-spin mr-2"/> : <Gavel className="mr-2" />}
+                    Generar Acta de Reprogramación
+                </button>
+            </div>
+         </div>
+    );
+};
+
+const Modal = ({ isOpen, onClose, children }) => {
+  if (!isOpen) return null;
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50 p-4">
+      <div className="bg-[#2c2c2c] rounded-lg max-w-2xl w-full max-h-[90vh] overflow-auto border border-gray-700">
+        <div className="p-4 border-b border-gray-700 flex justify-between items-center">
+          <h3 className="text-lg font-bold text-amber-400">Administrar Formatos</h3>
+          <button onClick={onClose} className="text-gray-400 hover:text-white"><X size={20}/></button>
+        </div>
+        <div className="p-4">{children}</div>
+      </div>
+    </div>
+  );
+};
+
+export default function App() {
+    const [step, setStep] = useState('selection');
+    const [dni, setDni] = useState('');
+    const [antecedentes, setAntecedentes] = useState(null);
+    const [isSearchingDb, setIsSearchingDb] = useState(false);
+    const [hechosFiles, setHechosFiles] = useState([]);
+    const [fiscaliaFiles, setFiscaliaFiles] = useState([]);
+    const [defensaFiles, setDefensaFiles] = useState([]);
+    const [testigosFiscalia, setTestigosFiscalia] = useState('');
+    const [testigosDefensa, setTestigosDefensa] = useState('');
+    const [conclusionesFiscalia, setConclusionesFiscalia] = useState('');
+    const [conclusionesDefensa, setConclusionesDefensa] = useState('');
+    const [resumen, setResumen] = useState('');
+    const [acta, setActa] = useState('');
+    const [activeTab, setActiveTab] = useState('acta');
+    const [isLoading, setIsLoading] = useState(false);
+    const [loadingAction, setLoadingAction] = useState('');
+    const [error, setError] = useState('');
+    const [formats, setFormats] = useState(defaultFormats);
+    const [selectedFormatId, setSelectedFormatId] = useState(null);
+    const [isFormatModalOpen, setIsFormatModalOpen] = useState(false);
+    const [editingFormat, setEditingFormat] = useState(null);
+    const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
+    const [listeningStates, setListeningStates] = useState({});
+    const [transcripts, setTranscripts] = useState({});
+    const recognitions = useRef({});
+
+    useEffect(() => {
+        try {
+            const savedFormats = JSON.parse(localStorage.getItem('judicialFormats'));
+            if (savedFormats && savedFormats.length > 0) {
+                setFormats(savedFormats);
+            } else {
+                 localStorage.setItem('judicialFormats', JSON.stringify(defaultFormats));
+            }
+        } catch (e) {
+            console.error("Failed to parse formats from localStorage", e);
+            setFormats(defaultFormats);
+        }
+    }, []);
+
+    useEffect(() => {
+        if (formats.length > 0){
+            localStorage.setItem('judicialFormats', JSON.stringify(formats));
+        }
+    }, [formats]);
+
+    const generateActaFromTemplate = async (template, replacements) => {
+        setIsLoading(true);
+        setError('');
+        setResumen('');
+        setActa('');
+        setActiveTab('acta');
+
+        let formatContent = template.content;
+        for (const placeholder in replacements) {
+            if (replacements[placeholder]) {
+                 formatContent = formatContent.replace(new RegExp(`{{${placeholder}}}`, 'g'), replacements[placeholder]);
+            }
+        }
+        formatContent = formatContent.split('\n').filter(line => !line.includes('{{')).join('\n');
+
+        const prompt = `Actúa como un Secretario de Juzgado en Honduras. Tu tarea es generar un documento legal basado estrictamente en la siguiente plantilla y la información contenida en ella. Mantén el formato, saltos de línea y mayúsculas. No añadas información que no esté en la plantilla.\n\n**PLANTILLA Y DATOS:**\n\n${formatContent}`;
+        
+        try {
+            const generatedText = await callGeminiAPI(prompt);
+            setActa(generatedText.replace(/\n/g, '<br />'));
+        } catch (err) {
+            setError(`No se pudo generar el documento. Error: ${err.message}.`);
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const handleAudienceSelect = (formatId) => {
+        setSelectedFormatId(formatId);
+        setStep('form');
+    };
+
+    const selectedFormat = formats.find(f => f.id === selectedFormatId);
+
+    if (step === 'selection') {
+        return (
+            <div className="min-h-screen bg-[#1a1a1a] text-gray-200 font-sans flex flex-col">
+                 <header className="bg-[#4a3728] text-white p-4 shadow-lg">
+                    <h1 className="text-2xl font-bold">Justicia Rápida HN</h1>
+                    <p className="text-sm text-gray-300">Asistente Judicial con IA Adaptable</p>
+                </header>
+                <div className="flex-grow flex flex-col justify-center items-center p-8">
+                    <h2 className="text-3xl font-bold mb-4 text-white">Seleccione el Tipo de Audiencia</h2>
+                    <p className="text-gray-400 mb-8 max-w-2xl text-center">Elija una plantilla para comenzar a documentar el caso.</p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 w-full max-w-5xl">
+                        {formats.map(format => (
+                            <button key={format.id} onClick={() => handleAudienceSelect(format.id)} className="bg-[#2c2c2c] p-6 rounded-lg border border-gray-700 hover:border-amber-500 hover:bg-[#383838] transition-all duration-300 text-left flex flex-col">
+                                <h3 className="text-xl font-semibold text-amber-400">{format.title}</h3>
+                                <p className="text-sm text-gray-400 mt-2 flex-grow line-clamp-3">{format.content.substring(0, 150).replace(/\*/g, '').replace(/{{.*?}}/g, '')}</p>
+                            </button>
+                        ))}
+                    </div>
+                     <button onClick={() => setIsFormatModalOpen(true)} className="mt-8 px-6 py-3 border border-gray-600 text-lg font-medium rounded-md text-gray-300 hover:bg-gray-700 flex items-center gap-2">
+                        <FileText/> Administrar Formatos
+                    </button>
+                </div>
+                 <footer className="text-center p-4 text-xs text-gray-500 border-t border-gray-800">
+                    <p>&copy; 2024 Justicia Rápida HN.</p>
+                </footer>
+                <Modal isOpen={isFormatModalOpen} onClose={() => { setIsFormatModalOpen(false); setEditingFormat(null); }}>
+                    <p className="text-gray-400">Gestión de formatos no implementada en demo.</p>
+                </Modal>
+            </div>
+        );
+    }
+
+    return (
+        <div className="min-h-screen bg-[#1a1a1a] text-gray-200 font-sans">
+            <header className="bg-[#4a3728] text-white p-4 shadow-lg flex justify-between items-center">
+                <div><h1 className="text-2xl font-bold">Justicia Rápida HN</h1><p className="text-sm text-gray-300">Asistente Judicial con IA Adaptable</p></div>
+            </header>
+
+            <main className="p-4 md:p-8 grid grid-cols-1 lg:grid-cols-2 gap-8">
+                {selectedFormatId === 'reprogramacion' ? (
+                    <ReprogrammingForm 
+                        format={selectedFormat} 
+                        goBack={() => setStep('selection')} 
+                        onGenerate={(replacements) => generateActaFromTemplate(selectedFormat, replacements)}
+                    />
+                ) : (
+                    <div className="bg-[#2c2c2c] p-6 rounded-lg shadow-2xl border border-gray-700 space-y-6">
+                        <div className="bg-[#1e1e1e] p-3 rounded-md border border-gray-600 flex justify-between items-center">
+                            <div>
+                                <h2 className="text-lg font-bold text-amber-400">Audiencia Seleccionada:</h2>
+                                <p className="text-white">{selectedFormat?.title || 'Ninguna'}</p>
+                             </div>
+                             <button onClick={() => setStep('selection')} className="flex items-center gap-2 px-4 py-2 bg-gray-700 hover:bg-gray-600 rounded-md text-sm"><ArrowLeft/>Cambiar</button>
+                        </div>
+
+                        <div className="space-y-4">
+                            <h2 className="text-xl font-semibold flex items-center"><Database className="mr-3 text-amber-500"/>1. Verificación de Antecedentes</h2>
+                            <div className="flex gap-2">
+                               <input type="text" value={dni} onChange={(e) => setDni(e.target.value)} placeholder="0000-0000-00000" className="flex-grow bg-[#1a1a1a] p-2 rounded border border-gray-600"/>
+                               <button onClick={() => {
+                                 setIsSearchingDb(true);
+                                 setTimeout(() => {
+                                   const result = mockDatabase[dni] || { nombre: 'No encontrado en la base de datos', antecedentes: [] };
+                                   setAntecedentes(result);
+                                   setIsSearchingDb(false);
+                                 }, 800);
+                               }} disabled={isSearchingDb} className="px-4 py-2 bg-amber-600 text-white rounded hover:bg-amber-700 disabled:bg-gray-500 flex items-center">
+                                 {isSearchingDb ? <Loader2 className="animate-spin"/> : <Search/>}
+                               </button>
+                            </div>
+                            {antecedentes && (
+                                 <div className={`mt-2 p-3 rounded text-sm ${antecedentes.nombre === 'No encontrado en la base de datos' ? 'bg-red-900/50' : 'bg-blue-900/50'}`}>
+                                    <p><strong>Nombre:</strong> {antecedentes.nombre}</p>
+                                    <p><strong>Antecedentes:</strong> {antecedentes.antecedentes.length > 0 ? antecedentes.antecedentes.map(a => a.delito).join(', ') : 'Ninguno'}</p>
+                                 </div>
+                            )}
+                        </div>
+    
+                        <div className="space-y-6 pt-4 border-t border-gray-700">
+                             <div className="space-y-2">
+                               <label className="text-sm font-medium text-gray-300">Testigos de la Fiscalía</label>
+                               <textarea value={testigosFiscalia} onChange={(e) => setTestigosFiscalia(e.target.value)} className="w-full bg-[#1a1a1a] p-2 rounded border border-gray-600" rows="2"></textarea>
+                             </div>
+                             <div className="space-y-2">
+                               <label className="text-sm font-medium text-gray-300">Testigos de la Defensa</label>
+                               <textarea value={testigosDefensa} onChange={(e) => setTestigosDefensa(e.target.value)} className="w-full bg-[#1a1a1a] p-2 rounded border border-gray-600" rows="2"></textarea>
+                             </div>
+                        </div>
+                        
+                        <div className="pt-4 border-t border-gray-700 space-y-4">
+                            <h2 className="text-xl font-semibold flex items-center"><Gavel className="mr-3 text-amber-500" /> 3. Generación de Documentos</h2>
+                            <div className="flex flex-col sm:flex-row gap-4">
+                                <button onClick={() => {
+                                  setIsLoading(true);
+                                  setTimeout(() => {
+                                    setResumen("<p><strong>Resumen simulado:</strong> Se generó un resumen del caso basado en los datos ingresados.</p>");
+                                    setIsLoading(false);
+                                  }, 1000);
+                                }} disabled={isLoading} className="w-full flex justify-center items-center gap-2 px-4 py-2 border border-amber-500 text-amber-500 rounded hover:bg-amber-500/10 disabled:opacity-50">Generar Resumen</button>
+                                <button onClick={() => handleGenerate('acta')} disabled={isLoading} className="w-full flex justify-center items-center gap-2 px-4 py-2 bg-amber-600 text-white rounded hover:bg-amber-700 disabled:bg-gray-500">Generar Acta</button>
+                            </div>
+                            {error && <div className="mt-4 text-red-400 text-sm p-3 bg-red-900/50 rounded">{error}</div>}
+                        </div>
+                    </div>
+                )}
+                
+                <div className="bg-[#2c2c2c] p-6 rounded-lg shadow-2xl border border-gray-700 flex flex-col space-y-4 min-h-[80vh]">
+                     <div className="flex border-b border-gray-700">
+                        <button onClick={() => setActiveTab('resumen')} className={`px-4 py-2 ${activeTab === 'resumen' ? 'border-b-2 border-amber-500 text-white' : 'text-gray-400'}`}>Resumen</button>
+                        <button onClick={() => setActiveTab('acta')} className={`px-4 py-2 ${activeTab === 'acta' ? 'border-b-2 border-amber-500 text-white' : 'text-gray-400'}`}>Acta</button>
+                     </div>
+                     <div id="document-output" className="flex-grow bg-[#1a1a1a] p-4 rounded-md border border-gray-700 overflow-y-auto text-sm" dangerouslySetInnerHTML={{ __html: activeTab === 'resumen' ? resumen : acta }}></div>
+                </div>
+            </main>
+
+            <footer className="text-center p-4 text-xs text-gray-500 border-t border-gray-800 mt-8">
+                <p>Justicia Rápida HN &copy; 2024.</p>
+            </footer>
+            
+            <Modal isOpen={isFormatModalOpen} onClose={() => { setIsFormatModalOpen(false); setEditingFormat(null); }}>
+                <p className="text-gray-400">Gestión de formatos no implementada en demo.</p>
+            </Modal>
+            
+            <Modal isOpen={isFeedbackModalOpen} onClose={() => setIsFeedbackModalOpen(false)}>
+                <p className="text-gray-400">Refinamiento con IA no implementado en demo.</p>
+            </Modal>
+        </div>
+    );
+}
